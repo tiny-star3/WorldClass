@@ -9,19 +9,23 @@ package shardkv
 //
 
 import (
+	"sync"
+
+	"6.5840/shardkv1/shardcfg"
 	"6.5840/shardkv1/shardgrp"
 
 	"6.5840/kvsrv1/rpc"
-	"6.5840/kvtest1"
+	kvtest "6.5840/kvtest1"
 	"6.5840/shardkv1/shardctrler"
-	"6.5840/tester1"
+	tester "6.5840/tester1"
 )
 
 type Clerk struct {
 	clnt *tester.Clnt
 	sck  *shardctrler.ShardCtrler
-	rcks   map[tester.Tgid]*shardgrp.Clerk
+	rcks map[tester.Tgid]*shardgrp.Clerk
 	// You will have to modify this struct.
+	mu sync.Mutex
 }
 
 // The tester calls MakeClerk and passes in a shardctrler so that
@@ -41,7 +45,6 @@ func (ck *Clerk) GetClerk(gid tester.Tgid) (*shardgrp.Clerk, bool) {
 	return rck, ok
 }
 
-
 // Get a key from a shardgrp.  You can use shardcfg.Key2Shard(key) to
 // find the shard responsible for the key and ck.sck.Query() to read
 // the current configuration and lookup the servers in the group
@@ -49,11 +52,54 @@ func (ck *Clerk) GetClerk(gid tester.Tgid) (*shardgrp.Clerk, bool) {
 // calling shardgrp.MakeClerk(ck.clnt, servers).
 func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 	// You will have to modify this function.
-	return "", 0, ""
+	for {
+		cfg := ck.sck.Query()
+		shard := shardcfg.Key2Shard(key)
+		gid := cfg.Shards[shard]
+		srvs, ok := cfg.Groups[gid]
+		if !ok {
+			continue
+		}
+		ck.mu.Lock()
+		rck, ok := ck.rcks[gid]
+		if !ok {
+			rck = shardgrp.MakeClerk(ck.clnt, srvs)
+			ck.rcks[gid] = rck
+		}
+		ck.mu.Unlock()
+		val, ver, err := rck.Get(key)
+		if err == rpc.ErrWrongGroup {
+			continue
+		}
+		// log.Printf("val %v", val)
+		return val, ver, err
+	}
+	// return "", 0, ""
 }
 
 // Put a key to a shard group.
 func (ck *Clerk) Put(key string, value string, version rpc.Tversion) rpc.Err {
 	// You will have to modify this function.
-	return ""
+	for {
+		cfg := ck.sck.Query()
+		shard := shardcfg.Key2Shard(key)
+		gid := cfg.Shards[shard]
+		srvs, ok := cfg.Groups[gid]
+		if !ok {
+			continue
+		}
+		ck.mu.Lock()
+		rck, ok := ck.rcks[gid]
+		if !ok {
+			rck = shardgrp.MakeClerk(ck.clnt, srvs)
+			ck.rcks[gid] = rck
+		}
+		ck.mu.Unlock()
+		err := rck.Put(key, value, version)
+		if err == rpc.ErrWrongGroup {
+			continue
+		}
+		return err
+	}
+	// return ""
 }

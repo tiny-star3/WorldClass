@@ -5,27 +5,31 @@ package shardctrler
 //
 
 import (
+	"log"
+	"sync"
 
-	"6.5840/kvsrv1"
-	"6.5840/kvtest1"
+	kvsrv "6.5840/kvsrv1"
+	"6.5840/kvsrv1/rpc"
+	kvtest "6.5840/kvtest1"
 	"6.5840/shardkv1/shardcfg"
-	"6.5840/tester1"
+	"6.5840/shardkv1/shardgrp"
+	tester "6.5840/tester1"
 )
-
 
 // ShardCtrler for the controller and kv clerk.
 type ShardCtrler struct {
-	clnt *tester.Clnt
+	*tester.Clnt
 	kvtest.IKVClerk
 
 	killed int32 // set by Kill()
 
 	// Your data here.
+	mu sync.Mutex
 }
 
 // Make a ShardCltler, which stores its state in a kvsrv.
 func MakeShardCtrler(clnt *tester.Clnt) *ShardCtrler {
-	sck := &ShardCtrler{clnt: clnt}
+	sck := &ShardCtrler{Clnt: clnt}
 	srv := tester.ServerName(tester.GRP0, 0)
 	sck.IKVClerk = kvsrv.MakeClerk(clnt, srv)
 	// Your code here.
@@ -45,6 +49,10 @@ func (sck *ShardCtrler) InitController() {
 // lists shardgrp shardcfg.Gid1 for all shards.
 func (sck *ShardCtrler) InitConfig(cfg *shardcfg.ShardConfig) {
 	// Your code here
+	err := sck.IKVClerk.Put("Config", cfg.String(), 0)
+	if err != rpc.OK {
+		log.Printf("InitConfig err")
+	}
 }
 
 // Called by the tester to ask the controller to change the
@@ -53,12 +61,70 @@ func (sck *ShardCtrler) InitConfig(cfg *shardcfg.ShardConfig) {
 // controller.
 func (sck *ShardCtrler) ChangeConfigTo(new *shardcfg.ShardConfig) {
 	// Your code here.
+	sck.mu.Lock()
+	defer sck.mu.Unlock()
+	// log.Printf("BEGIN gid=%v", new.Shards)
+	config, version, err := sck.IKVClerk.Get("Config")
+	// log.Printf("GET version=%d err=%v", version, err)
+	old := shardcfg.FromString(config)
+	// log.Printf("old %v new %v", old, new)
+	var wg sync.WaitGroup
+	for idx, gid := range old.Shards {
+		if gid != new.Shards[idx] {
+			wg.Add(1)
+			go func(idx int, gid tester.Tgid) {
+				oldShardck := shardgrp.MakeClerk(sck.Clnt, old.Groups[gid])
+				for {
+					state, freezeErr := oldShardck.FreezeShard(shardcfg.Tshid(idx), new.Num)
+					if freezeErr == rpc.OK {
+						newShardck := shardgrp.MakeClerk(sck.Clnt, new.Groups[new.Shards[idx]])
+						for {
+							installErr := newShardck.InstallShard(shardcfg.Tshid(idx), state, new.Num)
+							if installErr == rpc.OK {
+								for {
+									deleteErr := oldShardck.DeleteShard(shardcfg.Tshid(idx), new.Num)
+									if deleteErr == rpc.OK {
+										wg.Done()
+										return
+									} else {
+										log.Printf("ChangeConfigTo DeleteShard err")
+									}
+								}
+							} else {
+								log.Printf("ChangeConfigTo InstallShard err")
+							}
+						}
+					} else {
+						log.Printf("ChangeConfigTo FreezeShard err")
+					}
+				}
+			}(idx, gid)
+		}
+	}
+	wg.Wait()
+	// shard 安装成功后，反复重试记录新配置，直到成功
+	for {
+		if err == rpc.OK {
+			err2 := sck.IKVClerk.Put("Config", new.String(), version)
+			if err2 == rpc.OK {
+				// log.Printf("new config %v", new)
+				return
+			}
+			log.Printf("ChangeConfigTo Put err")
+		}
+		_, version, err = sck.IKVClerk.Get("Config")
+	}
 }
-
 
 // Return the current configuration
 func (sck *ShardCtrler) Query() *shardcfg.ShardConfig {
 	// Your code here.
-	return nil
+	sck.mu.Lock()
+	defer sck.mu.Unlock()
+	config, _, err := sck.IKVClerk.Get("Config")
+	if err != rpc.OK {
+		log.Printf("Query err")
+	}
+	return shardcfg.FromString(config)
+	// return nil
 }
-

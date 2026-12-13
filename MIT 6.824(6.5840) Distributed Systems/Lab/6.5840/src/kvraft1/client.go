@@ -2,15 +2,14 @@ package kvraft
 
 import (
 	"6.5840/kvsrv1/rpc"
-	"6.5840/kvtest1"
-	"6.5840/tester1"
+	kvtest "6.5840/kvtest1"
+	tester "6.5840/tester1"
 )
-
 
 type Clerk struct {
 	clnt    *tester.Clnt
 	servers []string
-	leader int // last successful leader (index into servers[])
+	leader  int // last successful leader (index into servers[])
 	// You can add to this struct.
 }
 
@@ -37,7 +36,28 @@ func (ck *Clerk) Leader() int {
 func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 
 	// You will have to modify this function.
-	return "", 0, ""
+	var args rpc.GetArgs
+	args.Key = key
+	for {
+		var reply rpc.GetReply
+		// log.Printf("client get server %d key %s", ck.leader, key)
+		ok := ck.clnt.Call(ck.servers[ck.leader], "KVServer.Get", &args, &reply)
+		if !ok || reply.Err == rpc.ErrWrongLeader {
+			// send to a different kvserver
+			ck.leader += 1
+			if ck.leader >= len(ck.servers) {
+				ck.leader -= len(ck.servers)
+			}
+			continue
+		}
+		if reply.Err == rpc.ErrNoKey {
+			break
+		} else if reply.Err == rpc.OK {
+			return reply.Value, reply.Version, reply.Err
+		}
+	}
+	// return "", 0, ""
+	return "", 0, rpc.ErrNoKey
 }
 
 // Put updates key with value only if the version in the
@@ -59,5 +79,37 @@ func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 // arguments. Additionally, reply must be passed as a pointer.
 func (ck *Clerk) Put(key string, value string, version rpc.Tversion) rpc.Err {
 	// You will have to modify this function.
-	return ""
+	args := rpc.PutArgs{
+		Key:     key,
+		Value:   value,
+		Version: version,
+	}
+	first := true
+	for {
+		var reply rpc.PutReply
+		// log.Printf("client put server %d key %s value %s version %d", ck.leader, key, value, version)
+		ok := ck.clnt.Call(ck.servers[ck.leader], "KVServer.Put", &args, &reply)
+		if !ok || reply.Err == rpc.ErrWrongLeader {
+			first = false
+			// send to a different kvserver
+			ck.leader += 1
+			if ck.leader >= len(ck.servers) {
+				ck.leader -= len(ck.servers)
+			}
+			continue
+		}
+
+		if reply.Err == rpc.OK {
+			return rpc.OK
+		}
+		if reply.Err == rpc.ErrVersion {
+			if first {
+				return rpc.ErrVersion
+			} else {
+				return rpc.ErrMaybe
+			}
+		}
+		return reply.Err
+	}
+	// return ""
 }

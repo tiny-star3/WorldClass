@@ -1,16 +1,18 @@
 package shardgrp
 
 import (
+	"time"
 
 	"6.5840/kvsrv1/rpc"
 	"6.5840/shardkv1/shardcfg"
-	"6.5840/tester1"
+	"6.5840/shardkv1/shardgrp/shardrpc"
+	tester "6.5840/tester1"
 )
 
 type Clerk struct {
 	*tester.Clnt
 	servers []string
-	leader int // last successful leader (index into servers[])
+	leader  int // last successful leader (index into servers[])
 	// You can  add to this struct.
 }
 
@@ -25,25 +27,94 @@ func (ck *Clerk) Leader() int {
 
 func (ck *Clerk) Get(key string) (string, rpc.Tversion, rpc.Err) {
 	// Your code here
-	return "", 0, ""
+	args := &rpc.GetArgs{Key: key}
+	for {
+		for i := range ck.servers {
+			srv := ck.servers[(ck.leader+i)%len(ck.servers)]
+			var reply rpc.GetReply
+			ok := ck.Call(srv, "KVServer.Get", args, &reply)
+			if ok && reply.Err != rpc.ErrWrongLeader {
+				ck.leader = (ck.leader + i) % len(ck.servers)
+
+				return reply.Value, reply.Version, reply.Err
+			}
+		}
+		ck.leader = (ck.leader + 1) % len(ck.servers)
+		time.Sleep(50 * time.Millisecond)
+	}
+	// return "", 0, ""
 }
 
 func (ck *Clerk) Put(key string, value string, version rpc.Tversion) rpc.Err {
 	// Your code here
-	return ""
+	args := &rpc.PutArgs{Key: key, Value: value, Version: version}
+	for {
+		for i := range ck.servers {
+			srv := ck.servers[(ck.leader+i)%len(ck.servers)]
+			var reply rpc.PutReply
+			ok := ck.Call(srv, "KVServer.Put", args, &reply)
+			if ok && reply.Err != rpc.ErrWrongLeader {
+				ck.leader = (ck.leader + i) % len(ck.servers)
+
+				return reply.Err
+			}
+		}
+		ck.leader = (ck.leader + 1) % len(ck.servers)
+		time.Sleep(50 * time.Millisecond)
+	}
+	// return ""
 }
 
 func (ck *Clerk) FreezeShard(s shardcfg.Tshid, num shardcfg.Tnum) ([]byte, rpc.Err) {
 	// Your code here
-	return nil, ""
+	args := &shardrpc.FreezeShardArgs{Shard: s, Num: num}
+	for {
+		for i := range ck.servers {
+			srv := ck.servers[(ck.leader+i)%len(ck.servers)]
+			var reply shardrpc.FreezeShardReply
+			ok := ck.Call(srv, "KVServer.FreezeShard", args, &reply)
+			if ok && reply.Err != rpc.ErrWrongLeader {
+				ck.leader = (ck.leader + i) % len(ck.servers)
+				return reply.State, reply.Err
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// return nil, ""
 }
 
 func (ck *Clerk) InstallShard(s shardcfg.Tshid, state []byte, num shardcfg.Tnum) rpc.Err {
 	// Your code here
-	return ""
+	args := &shardrpc.InstallShardArgs{Shard: s, State: state, Num: num}
+	for {
+		for i := range ck.servers {
+			srv := ck.servers[(ck.leader+i)%len(ck.servers)]
+			var reply shardrpc.InstallShardReply
+			ok := ck.Call(srv, "KVServer.InstallShard", args, &reply)
+			if ok && reply.Err != rpc.ErrWrongLeader {
+				ck.leader = (ck.leader + i) % len(ck.servers)
+				return reply.Err
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// return ""
 }
 
 func (ck *Clerk) DeleteShard(s shardcfg.Tshid, num shardcfg.Tnum) rpc.Err {
 	// Your code here
-	return ""
+	args := &shardrpc.DeleteShardArgs{Shard: s, Num: num}
+	for {
+		for i := range ck.servers {
+			srv := ck.servers[(ck.leader+i)%len(ck.servers)]
+			var reply shardrpc.DeleteShardReply
+			ok := ck.Call(srv, "KVServer.DeleteShard", args, &reply)
+			if ok && reply.Err != rpc.ErrWrongLeader {
+				ck.leader = (ck.leader + i) % len(ck.servers)
+				return reply.Err
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	// return ""
 }
